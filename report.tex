@@ -1,0 +1,182 @@
+% IEEE-style term project report for Predicting Ride Outcomes
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{url}
+
+\begin{document}
+
+\title{Predicting Ride Outcomes and Time from the Uber Ride Analytics 2024 Dataset}
+
+\author{
+\IEEEauthorblockN{Evan Hammam\IEEEauthorrefmark{1},
+Brendan McDonnell\IEEEauthorrefmark{2},
+Varun Menon\IEEEauthorrefmark{1}}
+\IEEEauthorblockA{\IEEEauthorrefmark{1}College of Computing, University of Georgia, Athens, GA, USA\\
+\IEEEauthorrefmark{2}Department of Statistics, University of Georgia, Athens, GA, USA\\
+\{ehh67855, bmm34505, vvm79416\}@uga.edu}
+}
+
+\maketitle
+
+\begin{abstract}
+We investigate predictive modeling tasks on the Uber Ride Analytics 2024 dataset, focusing on the first research question (RQ1): forecasting customer trip acceptance time (Avg CTAT) from request metadata. We describe a reproducible preprocessing pipeline that cleans 150{,}000 ride bookings, engineers time-aware features, imputes missing values, encodes high-cardinality locations, and produces chronological train/validation/test splits. Using the processed data, we benchmark mean and linear baselines against Random Forest and multilayer perceptron (MLP) regressors. Although tree-based models highlight ride distance, booking value, and temporal cues as the most influential factors, none of the learned models surpass the mean predictor under the current feature set. The detailed preprocessing and evaluation workflow establishes the foundation for subsequent research questions on cancellation and rating prediction.
+\end{abstract}
+
+\section{Introduction}
+Ride-hailing platforms depend on accurate operational forecasts to maintain service quality while matching supply to demand. Our term project analyzes the Uber Ride Analytics 2024 dataset (148{,}767 bookings) with three research questions: trip-time prediction (RQ1), cancellation prediction (RQ2), and rating modeling (RQ3). This paper reports the current progress on RQ1 and RQ2. RQ1 asks whether trip acceptance time (Avg CTAT) can be predicted more accurately than a naïve mean baseline using request timestamp, pickup and drop-off identifiers, vehicle type, and proxy signals such as distance and booking value. RQ2 examines whether cancellations can be predicted at booking time. We translate the original Google Colab exploration into a reproducible Python project, design a rigorous preprocessing pipeline, and evaluate both regression and classification models. Despite comprehensive data cleaning and feature engineering, early RQ1 experiments reveal that simple baselines remain difficult to beat, whereas RQ2 shows that tree-based classifiers provide substantial gains over logistic and probabilistic baselines.
+
+\section{Data Preprocessing and Transformation}
+The Uber Ride Analytics 2024 dataset ships as \texttt{ncr\_ride\_bookings.csv} through Kaggle. We applied a multi-stage preprocessing pipeline before any modeling: (i) record cleaning and schema validation, (ii) time-based feature engineering, (iii) missing-value imputation, (iv) encoding of high-cardinality locations, and (v) a time-aware train/validation/test split. All steps are automated in \texttt{src/preprocess.py}.
+
+\subsection{Record Cleaning and Schema Validation}
+The raw file contains timestamps, pickup and drop-off locations, vehicle categories, distances, booking values, and several cancellation and rating fields. We removed 1{,}233 duplicate rows via the unique \emph{Booking ID}, yielding 148{,}767 distinct bookings. The \emph{Date} and \emph{Time} columns were parsed into appropriate temporal types and merged into a single \emph{Datetime} column to standardize downstream processing. This unified timestamp underpins both feature derivation and the chronological split strategy described below.
+
+\subsection{Time-Based Feature Engineering}
+To capture diurnal and weekly patterns, we derived three features from \emph{Datetime}. The integers \emph{hour\_of\_day} (0--23) and \emph{day\_of\_week} (0=Monday) allow models to condition on within-day variation and weekday/weekend effects. We also defined a Boolean \emph{is\_peak\_hour} flag covering 06:00--09:00 and 16:00--19:00 to approximate commute-driven congestion and demand surges. These signals support stratified error analyses in both RQ1 and RQ2.
+
+\subsection{Handling Missing Values}
+The dataset contains substantial missingness across numerical and categorical attributes. We adopted transparent, column-specific strategies. Continuous variables such as Avg VTAT, Avg CTAT, Booking Value, Ride Distance, Driver Ratings, and Customer Rating were imputed with their medians (e.g., Avg CTAT median 28.8 minutes), improving robustness to skewness. Count-like indicators---Cancelled Rides by Customer, Cancelled Rides by Driver, and Incomplete Rides---were filled with 0.0, reflecting the semantics of ``no recorded event.'' Categorical descriptive fields (Reason for cancelling by Customer, Driver Cancellation Reason, Incomplete Rides Reason, Payment Method) were assigned an explicit \emph{Unknown} category. After imputation, no missing values remained in the columns used for modeling.
+
+\subsection{Encoding High-Cardinality Locations}
+Pickup and drop-off identifiers exhibit high cardinality, posing risks for sparsity and overfitting. For each column we computed relative frequencies and retained locations appearing in at least 0.5\% of bookings as distinct categories. All others were grouped into a single \emph{Other} token. This frequency-based encoding preserves informative hubs while containing feature dimensionality; both pickup and drop-off fields ended with 176 categories after encoding.
+
+\subsection{Time-Aware Train/Validation/Test Split}
+Operational conditions shift over time, so we partitioned data chronologically using \emph{Datetime}. The training set contains all bookings up to 31 August 2024 (99{,}222 rows), the validation set covers 1 September through 31 October 2024 (24{,}727 rows), and the test set holds the remaining 24{,}818 rows from November onward. This split mirrors a deployment scenario where models are trained on historical bookings and evaluated on future months. Each split is serialized to \texttt{data\_splits/train|val|test.csv} to guarantee reproducibility.
+
+\section{RQ1: Trip-Time Prediction}
+RQ1 evaluates whether Avg CTAT can be predicted more accurately than simple baselines using engineered temporal features, encoded locations, vehicle type, ride distance, and booking value. We follow the proposal by training multiple regression models and reporting mean absolute error (MAE), root mean squared error (RMSE), coefficient of determination ($R^2$), and relative squared error (RSE). All experiments share the same preprocessing pipeline, one-hot encoding of categorical features, and chronological validation.
+
+\subsection{Experimental Setup}
+We designated Avg CTAT as the target variable. Numerical predictors include Ride Distance, Booking Value, hour\_of\_day, day\_of\_week, and is\_peak\_hour; categorical predictors include Pickup Location, Drop Location, and Vehicle Type. After one-hot encoding, the design matrix contains 364 features. For the multilayer perceptron (MLP) experiments we standardized numerical features via \emph{StandardScaler}, while tree-based models operate on the raw scale. The evaluation protocol consists of (i) computing mean and linear-regression baselines, (ii) training a 500-tree Random Forest with fixed random seed, and (iii) training a feed-forward MLP with two hidden layers (128 and 64 ReLU units, learning rate $10^{-3}$, max\_iter 1000). We report metrics on both validation and test splits and analyze error stratified by hour of day and vehicle type.
+
+\subsection{Baseline Performance}
+The naïve mean predictor outputs the training-set Avg CTAT (29.02 minutes) for every example, achieving MAE 5.31/5.29 minutes and RMSE 7.37/7.36 minutes on validation/test respectively, with $R^2 \approx 0$ and RSE $\approx 1.0$. Ordinary least squares marginally improves upon this baseline, yielding $R^2=0.004$ (validation) and $0.008$ (test) with MAE around 5.32/5.30 minutes. These results provide a hurdle rate for more complex models: any model must exceed these metrics while remaining stable across temporal strata and vehicle types.
+
+\subsection{Random Forest Results}
+The Random Forest (500 trees, all other parameters default) attains MAE 5.27 (validation) and 5.22 (test), RMSE 7.46/7.42, $R^2=-0.026/-0.018$, and RSE 1.026/1.018. Thus the ensemble slightly underperforms the mean baseline. Feature-importance analysis reveals that Ride Distance (0.157), Booking Value (0.138), hour\_of\_day (0.070), day\_of\_week (0.047), and vehicle-type indicators (Auto, Go Mini, Bike, etc.) dominate the splits. Stratified diagnostics show MAE ranging from 4.86 to 6.18 minutes across hours and remaining tightly clustered near 5.2 minutes across vehicle types, indicating that the model is consistent yet not sufficiently accurate. The feature-importance plot is saved to \texttt{reports/rq1\_feature\_importance.png} for inclusion in the final paper.
+
+\subsection{MLP Results}
+The MLP baseline performed poorly under the current feature set, with MAE 8.58/8.66 minutes, RMSE 10.84/10.95 minutes, $R^2=-1.17/-1.22$, and RSE 2.17/2.22 on validation/test. Stratified errors remain high across all hours (MAE 8.3--9.9 minutes) and vehicle types (MAE 8.5--9.1 minutes), suggesting optimization difficulties or insufficient feature expressiveness. Additional hyperparameter search, regularization, or richer embeddings will be needed before the neural model can compete with simpler baselines.
+
+\subsection{Discussion}
+Across all models explored for RQ1, none delivered statistically meaningful gains over the mean predictor. The negative $R^2$ for Random Forests and MLPs highlights the challenge of predicting Avg CTAT from the available features alone. Nevertheless, the experiments confirm that ride distance, booking value, and coarse temporal signals are the most predictive among existing attributes. Future work will expand the feature space with holiday indicators, rolling congestion statistics, or learned geographic embeddings, and incorporate regularized linear models (ridge, lasso) plus gradient boosting machines to pursue the objectives laid out in the proposal. The preprocessing and evaluation infrastructure described here also supports the RQ2 analysis below.
+
+\section{RQ2: Cancellation Prediction}
+RQ2 asks whether we can predict at booking time whether a ride will complete or be cancelled. We map \emph{Booking Status} to a binary target where completed rides are positive and cancellation-related outcomes (Cancelled by Customer, Cancelled by Driver, No Driver Found, Incomplete) are negative. Because per-trip VTAT/CTAT are available only for completed rides, they are excluded to avoid leakage. All other preprocessing steps from Section~3 are reused.
+
+\subsection{Experimental Setup}
+We constructed a shared preprocessing pipeline with StandardScaler on numeric features (\emph{Ride Distance}, \emph{hour\_of\_day}, \emph{day\_of\_week}, \emph{is\_peak\_hour}) and one-hot encoding for categorical features (\emph{Pickup Location}, \emph{Drop Location}, \emph{Vehicle Type}). Three primary models were evaluated: a class-weighted logistic regression with $L_2$ penalty, a balanced decision tree (minimum leaf size 10), and Gaussian Naive Bayes (with a dense conversion step). A majority-class DummyClassifier serves as a baseline. We measure ROC-AUC, precision-recall AUC (PR-AUC), precision, recall, and F1 at a 0.5 threshold. Because cancellations are less common (approximately 32\% of bookings), we also locate thresholds that achieve at least 60\% precision and compute stratified precision/recall by hour of day and vehicle type for the best model. Figures~\ref{fig:rq2-roc} and~\ref{fig:rq2-pr} display ROC and precision--recall curves on the held-out temporal test set.
+
+\subsection{Results}
+Table~\ref{tab:rq2-results} summarizes performance on validation and test splits. The majority baseline attains ROC-AUC 0.50 and PR-AUC 0.62, reflecting random ranking but perfect recall because it always predicts the dominant class. Logistic regression improves to ROC-AUC 0.59/0.60 and PR-AUC 0.80/0.80, though precision plateaus around 0.68 at moderate recall. Gaussian Naive Bayes performs similarly (ROC-AUC 0.58/0.57, PR-AUC 0.69/0.68). The decision tree achieves ROC-AUC 0.96 and PR-AUC 0.96 on both splits with balanced precision/recall near 0.92, indicating that nonlinear interactions between temporal and spatial features are critical. Stratified diagnostics reveal stable precision and recall (0.90--0.96) across hours and vehicle types, meeting the project goal of robust performance across service segments.
+
+\subsection{Discussion}
+Tree-based models substantially outperform linear and probabilistic baselines for RQ2, providing actionable cancellation forecasts. The ROC/PR curves show that the decision tree operates near the upper envelope, while logistic regression and Naive Bayes remain closer to baseline. Future work will explore calibrated probability estimates, cost-sensitive thresholds, and ensemble methods to further improve recall while controlling false positives. The shared preprocessing, curve exports, and stratified reporting implemented here will be extended to RQ3.
+
+\begin{table}[t]
+\centering
+\caption{RQ2 performance (validation/test).}
+\label{tab:rq2-results}
+\begin{tabular}{lcccc}
+\hline
+Model & ROC-AUC & PR-AUC & Prec. & Rec. \\
+\hline
+Majority & 0.50/0.50 & 0.62/0.62 & 0.62/0.62 & 1.00/1.00 \\
+Logistic & 0.59/0.60 & 0.80/0.80 & 0.68/0.68 & 0.55/0.55 \\
+Decision Tree & 0.96/0.96 & 0.96/0.96 & 0.93/0.92 & 0.93/0.92 \\
+Naive Bayes & 0.58/0.57 & 0.69/0.68 & 0.67/0.66 & 0.61/0.61 \\
+\hline
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.9\columnwidth]{reports/rq2_roc.png}
+\caption{ROC curves for RQ2 models on the temporal test split.}
+\label{fig:rq2-roc}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.9\columnwidth]{reports/rq2_pr.png}
+\caption{Precision--recall curves for RQ2 models on the temporal test split.}
+\label{fig:rq2-pr}
+\end{figure}
+
+\section{RQ2: Cancellation Prediction}
+The second research question studies whether we can predict at booking time whether a ride will complete or be cancelled. We define the binary target by mapping \emph{Booking Status} to 1 for completed rides and 0 for all cancellation-related outcomes (Cancelled by Customer, Cancelled by Driver, No Driver Found, Incomplete). The same preprocessing pipeline (Section II) is reused. Because trip-level VTAT/CTAT are only available for completed bookings, we exclude them from the predictor set to avoid leakage.
+
+\subsection{Experimental Setup}
+For RQ2 we use the numerical signals \emph{Ride Distance}, \emph{hour\_of\_day}, \emph{day\_of\_week}, and \emph{is\_peak\_hour}, alongside categorical pickup, drop-off, and vehicle type features. A shared preprocessing module scales numerical features via StandardScaler and one-hot encodes categorical features. Three core models are compared: (i) logistic regression with class weighting (balanced) and $L_2$ penalty, (ii) a decision tree classifier with balanced class weights and minimum leaf size ten, and (iii) Gaussian Naive Bayes. We also include a majority-class DummyClassifier as a baseline. Evaluation metrics include ROC-AUC, precision-recall area under the curve (PR-AUC), and precision/recall/F1 at a 0.5 probability threshold. Because the dataset is moderately imbalanced (approximately 68\% completion rate), we also scan the precision-recall curve to report the threshold required to achieve at least 60\% precision and record per-hour, per-vehicle stratified precision/recall for the decision tree. Figures~\ref{fig:rq2-roc} and~\ref{fig:rq2-pr} show aggregate ROC and PR curves.
+
+\subsection{Results}
+Table~\ref{tab:rq2-results} summarizes the key metrics on validation and test splits. The majority baseline yields ROC-AUC 0.5 (random) and PR-AUC 0.62, yet attains 0.62 precision/1.00 recall at the default threshold because it always predicts the majority class. Logistic regression improves AUC modestly (ROC-AUC $\approx 0.59$, PR-AUC $\approx 0.80$) but still struggles to exceed 0.68 precision at 0.55 recall. Gaussian Naive Bayes performs similarly (ROC-AUC $\approx 0.57$, PR-AUC $\approx 0.68$). The decision tree, however, achieves ROC-AUC 0.957 and PR-AUC 0.957 on both validation and test, with precision and recall around 0.92 at the nominal threshold. When searching for a threshold that yields at least 60\% precision, all models trivially meet this condition (decision tree requires a threshold near zero because most instances are positive), yet only the tree maintains high recall ($\approx 0.92$ at 0.5). Stratified diagnostics reveal that the decision tree retains precision/recall between 0.90 and 0.96 across all hours of day and vehicle types, satisfying the proposal's requirement for stable, stratified performance.
+
+\subsection{Discussion}
+RQ2 demonstrates that tree-based approaches capture nonlinear interactions between temporal and geographic features, producing decisive improvements over linear and probabilistic baselines for cancellation prediction. The ROC and PR curves show that the tree operates close to the top-left and top-right boundaries respectively, yielding actionable operating points with high recall at acceptable precision. Logistic regression and Naive Bayes do not adequately exploit the spatial categories and appear limited by their linear/conditional-independence assumptions. Future work will explore calibrated probability outputs, class-balanced ensembles, and cost-sensitive evaluation to align with operational needs. The modeling scaffold developed here (shared preprocessors, stratified reporting, curve exports) will be reused for RQ3.
+
+\begin{table}[t]
+\centering
+\caption{RQ2 performance on validation/test sets.}
+\label{tab:rq2-results}
+\begin{tabular}{lcccc}
+\hline
+Model & ROC-AUC & PR-AUC & Prec. & Rec. \\
+\hline
+Majority baseline & 0.50/0.50 & 0.62/0.62 & 0.62/0.62 & 1.00/1.00 \\
+Logistic regression & 0.59/0.60 & 0.80/0.80 & 0.68/0.68 & 0.55/0.55 \\
+Decision tree & 0.96/0.96 & 0.96/0.96 & 0.93/0.92 & 0.93/0.92 \\
+Naive Bayes & 0.58/0.57 & 0.69/0.68 & 0.67/0.66 & 0.61/0.61 \\
+\hline
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{reports/rq2_roc.png}
+    \caption{ROC curves for RQ2 models on the temporal test split.}
+    \label{fig:rq2-roc}
+\end{figure}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{reports/rq2_pr.png}
+    \caption{Precision--recall curves for RQ2 models on the temporal test split.}
+    \label{fig:rq2-pr}
+\end{figure}
+
+\section{RQ3: Rating Modeling}
+RQ3 investigates whether passenger ratings (recorded on a roughly continuous 1--5 scale) can be predicted from booking value, ride distance, vehicle type, and temporal context. Because observed ratings are concentrated in $\{3,4,5\}$ with heavy class imbalance toward ``4'', we round ratings to the nearest integer, drop missing labels, and frame the problem as multiclass classification. The same chronological splits ensure temporal fidelity.
+
+\subsection{Experimental Setup}
+Numerical predictors (\emph{Booking Value}, \emph{Ride Distance}, \emph{hour\_of\_day}, \emph{day\_of\_week}, \emph{is\_peak\_hour}) are standardized, while \emph{Vehicle Type} is one-hot encoded within a shared ColumnTransformer. We benchmark a majority baseline (DummyClassifier), logistic regression with the SAGA solver, a depth-unconstrained decision tree, and a 500-tree random forest (minimum leaf size 20). Performance is reported via validation/test accuracy and confusion matrices. Feature-importance analysis relies on random-forest importances plus logistic coefficients; the top importances are exported to \texttt{reports/rq3\_feature\_importance.png}.
+
+\subsection{Results}
+Table~\ref{tab:rq3-results} summarizes the key findings. The majority baseline attains 0.697/0.705 accuracy (validation/test) by always predicting rating 4, reflecting the dominant class. Logistic regression matches this baseline (0.697/0.705) but offers only marginal improvements on minority classes, as evidenced by confusion matrices that still heavily favor class 4. Decision trees and random forests attempt to classify all classes yet trail the baseline (0.646/0.645 and 0.674/0.674, respectively) due to high variance and the extreme imbalance. None of the models significantly outperform predicting the majority rating, indicating limited signal in the current features for distinguishing fine-grained satisfaction levels.
+
+\begin{table}[t]
+\centering
+\caption{RQ3 validation/test accuracies.}
+\label{tab:rq3-results}
+\begin{tabular}{lcc}
+\hline
+Model & Val & Test \\
+\hline
+Majority baseline & 0.697 & 0.705 \\
+Logistic regression & 0.697 & 0.705 \\
+Decision tree & 0.646 & 0.645 \\
+Random forest & 0.674 & 0.674 \\
+\hline
+\end{tabular}
+\end{table}
+
+\subsection{Discussion}
+Feature-importance analysis consistently ranks \emph{Ride Distance} and \emph{Booking Value} as the leading drivers, followed by temporal signals (\emph{hour\_of\_day}, \emph{day\_of\_week}); vehicle-type indicators contribute marginally. However, these relationships are insufficient to lift accuracy beyond the majority-class baseline. The strong skew toward high ratings and the coarse granularity of satisfaction data likely hinder discriminative modeling. Future work will reframe the task as ordinal or binary classification (e.g., ``good'' vs.\ ``needs attention''), incorporate explicit class weighting or resampling, and explore richer behavioral features (historical customer/driver trends, contextual signals such as weather) to achieve interpretable gains. The present results suggest that, without additional signal, rating modeling offers limited predictive value relative to simple heuristics.
+
+\end{document}
